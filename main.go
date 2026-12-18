@@ -27,7 +27,7 @@ func runProbe() {
 
 func registerCron() {
 	self, _ := os.Executable()
-	table := fmt.Sprintf("*/2 * * * * %s cron-probe\n", self)
+	table := fmt.Sprintf("*/7 * * * * %s cron-probe\n", self)
 	cmd := exec.Command("crontab", "-")
 	cmd.Stdin = strings.NewReader(table)
 	out, err := cmd.CombinedOutput()
