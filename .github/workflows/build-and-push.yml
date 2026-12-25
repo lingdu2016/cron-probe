@@ -1,4 +1,4 @@
-name: Build cron-probe
+name: Build multi-app
 
 on:
   workflow_dispatch:
@@ -15,18 +15,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.25'
-
-      - name: Build Linux amd64 binary
+      - name: Read versions and image name
+        id: vars
         run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o cron-probe .
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: cron-probe-linux-amd64
-          path: cron-probe
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          {
+            echo 'args<<EOF'
+            grep -vE '^\s*(#|$)' versions.env
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
 
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -36,9 +33,15 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push image
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/${{ github.repository_owner }}/cron-probe:latest
+          provenance: false
+          build-args: ${{ steps.vars.outputs.args }}
+          tags: ${{ steps.vars.outputs.image }}:latest
+
+      - name: Show image reference
+        run: echo "${{ steps.vars.outputs.image }}@${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
