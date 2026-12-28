@@ -3,7 +3,9 @@
   "controlPort": 14500,
   "sharedDir": "files",
   "killServiceWorkers": ["/sw.js"],
-  "defaults": { "ADMIN_USERNAME": "admin" },
+  "defaults": {
+    "ADMIN_USERNAME": "admin"
+  },
   "limits": {
     "totalMB": 230,
     "idleSeconds": 240,
@@ -16,8 +18,7 @@
   },
   "groups": {
     "slash": { "memoryMB": 60 },
-    "ntfy": { "memoryMB": 60 },
-    "opentodo": { "memoryMB": 70 }
+    "files": { "memoryMB": 90 }
   },
   "projects": [
     {
@@ -31,58 +32,35 @@
       "envPrefix": ""
     },
     {
-      "name": "ntfy",
+      "name": "filebrowser",
       "enabled": true,
-      "port": 14590,
-      "hostEnv": "NTFY_HOST",
-      "route": "/ntfy",
-      "ignoreRegex": ["^/[^/]+/(json|sse|ws|raw)$"],
+      "group": "files",
+      "port": 18081,
+      "hostEnv": "FILES_HOST",
+      "route": "/files",
+      "ignore": ["/api/events", "/api/tools/file-watcher/sse"],
       "requireEnv": { "ADMIN_PASSWORD": 8 },
-      "args": ["serve"],
-      "env": {
-        "NTFY_BASE_URL": "https://${NTFY_HOST}",
-        "NTFY_LISTEN_HTTP": "127.0.0.1:14590",
-        "NTFY_CACHE_FILE": "${DATA}/ntfy/cache.db",
-        "NTFY_AUTH_FILE": "${DATA}/ntfy/user.db",
-        "NTFY_AUTH_DEFAULT_ACCESS": "deny-all",
-        "NTFY_ATTACHMENT_CACHE_DIR": "${DATA}/ntfy/attachments",
-        "NTFY_BEHIND_PROXY": "true",
-        "NTFY_PROXY_FORWARDED_HEADER": "X-Client-IP",
-        "NTFY_PASSWORD": "${ADMIN_PASSWORD}",
-        "NTFY_ENABLE_LOGIN": "true",
-        "NTFY_REQUIRE_LOGIN": "true",
-        "GOGC": "50"
-      },
-      "postStart": [
-        ["user", "add", "--role=admin", "--ignore-exists", "${ADMIN_USERNAME}"],
-        ["user", "change-pass", "${ADMIN_USERNAME}"]
-      ],
-      "envPrefix": ""
-    },
-    {
-      "name": "opentodo",
-      "enabled": true,
-      "port": 14650,
-      "hostEnv": "TODO_HOST",
-      "route": "/todo",
-      "ignore": ["/api/v1/sync/events"],
-      "requireEnv": { "OPENTODO_SETUP_TOKEN": 12 },
-      "env": {
-        "OPENTODO_ADDR": "127.0.0.1:14650",
-        "OPENTODO_DATA_DIR": "${DATA}/opentodo",
-        "OPENTODO_BASE_URL": "https://${TODO_HOST}",
-        "GOGC": "50"
-      },
+      "args": ["-c", "${RUN}/filebrowser/config.yaml"],
+      "env": { "GOGC": "50" },
+      "dirs": ["tmp"],
+      "templates": { "filebrowser.yaml.tmpl": "config.yaml" },
       "envPrefix": ""
     },
     {
       "name": "rclone",
-      "enabled": true,
+      "enabled": false,
       "cronOnly": true,
       "envPrefix": "",
-      "env": { "RCLONE_CONFIG": "${DATA}/rclone/rclone.conf", "GOGC": "50" },
+      "env": {
+        "RCLONE_CONFIG": "${DATA}/rclone/rclone.conf",
+        "GOGC": "50"
+      },
       "cron": [
-        { "schedule": "0 19 * * *", "bin": "/app/launcher/launcher", "args": ["backup"] }
+        {
+          "schedule": "0 19 * * *",
+          "bin": "/app/launcher/launcher",
+          "args": ["backup"]
+        }
       ]
     }
   ]

@@ -17,31 +17,44 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/launcher .
 
 FROM alpine:3.22 AS apps
 RUN apk add --no-cache curl unzip
-ARG NTFY_VERSION
-ARG OPENTODO_VERSION
+ARG FILEBROWSER_VERSION
 ARG RCLONE_VERSION
 RUN set -eux; \
-    : "${NTFY_VERSION:?}" "${OPENTODO_VERSION:?}" "${RCLONE_VERSION:?}"; \
-    mkdir -p /apps/ntfy /apps/opentodo /apps/rclone; \
-    curl -fSL "https://github.com/binwiederhier/ntfy/releases/download/${NTFY_VERSION}/ntfy_${NTFY_VERSION#v}_linux_amd64.tar.gz" \
-      | tar xz -C /apps/ntfy --strip-components=1 ntfy_${NTFY_VERSION#v}_linux_amd64/ntfy; \
-    curl -fSL -o /apps/opentodo/opentodo \
-      "https://github.com/OpenTodoApp/OpenTodo/releases/download/${OPENTODO_VERSION}/opentodo-linux-amd64"; \
+    : "${FILEBROWSER_VERSION:?}" "${RCLONE_VERSION:?}"; \
+    mkdir -p /apps/filebrowser /apps/rclone; \
+    curl -fSL -o /apps/filebrowser/filebrowser \
+      "https://github.com/gtsteffaniak/filebrowser/releases/download/${FILEBROWSER_VERSION}/linux-amd64-filebrowser"; \
     archive="rclone-${RCLONE_VERSION}-linux-amd64.zip"; \
     curl -fSL -o "/tmp/${archive}" "https://downloads.rclone.org/${RCLONE_VERSION}/${archive}"; \
     curl -fSL -o /tmp/SHA256SUMS "https://downloads.rclone.org/${RCLONE_VERSION}/SHA256SUMS"; \
     (cd /tmp && grep " ${archive}$" SHA256SUMS | sha256sum -c -); \
     unzip -q "/tmp/${archive}" -d /tmp/r; \
     install -m 0755 /tmp/r/*/rclone /apps/rclone/rclone; \
-    chmod +x /apps/ntfy/ntfy /apps/opentodo/opentodo
+    chmod +x /apps/filebrowser/filebrowser
 
+# 按 config 里的 install 字段安装项目
+RUN apk add --no-cache jq tar xz && \
+    curl -fSL "https://github.com/google/go-containerregistry/releases/download/v0.20.6/go-containerregistry_Linux_x86_64.tar.gz" \
+      | tar -xz -C /usr/local/bin crane
+COPY --from=restore /out/config /tmp/config
+COPY --from=restore /out/scripts /tmp/scripts
+RUN sh /tmp/scripts/merge.sh /tmp/config/projects.json /tmp/config/apps /tmp/merged.json && \
+    sh /tmp/scripts/install.sh /tmp/merged.json /apps
+
+# Node 运行环境(any-listen 需要)
 FROM alpine:3.22 AS runtime
-RUN apk add --no-cache ca-certificates tzdata && \
-    mkdir -p /rootfs/lib /rootfs/usr/share /rootfs/etc /rootfs/tmp && \
+RUN apk add --no-cache nodejs icu-data-full tzdata ca-certificates libstdc++ && \
+    mkdir -p /rootfs/usr/bin /rootfs/usr/share /rootfs/etc /rootfs/tmp && \
     chmod 1777 /rootfs/tmp && \
-    cp /lib/ld-musl-x86_64.so.1 /rootfs/lib/ && \
-    cp -a /usr/share/zoneinfo /rootfs/usr/share/ && \
-    cp -a /etc/ssl /rootfs/etc/
+    cp /usr/bin/node /rootfs/usr/bin/node && \
+    ldd /usr/bin/node | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^\//) print $i }' | sort -u | while read -r f; do \
+      [ -f "$f" ] || continue; \
+      mkdir -p "/rootfs$(dirname "$f")"; \
+      cp -L "$f" "/rootfs$f"; \
+    done && \
+    cp -a /usr/share/icu /rootfs/usr/share/icu && \
+    cp -a /usr/share/zoneinfo /rootfs/usr/share/zoneinfo && \
+    cp -a /etc/ssl /rootfs/etc/ssl
 
 # 在只含最终文件的空环境里检查
 FROM alpine:3.22 AS isolated
@@ -50,9 +63,10 @@ COPY --from=apps /apps /newroot/app/apps
 COPY --from=slash /usr/local/slash/slash /newroot/app/apps/slash/slash
 COPY --from=launcher /out/launcher /newroot/app/launcher/launcher
 COPY --from=restore /out/config /newroot/app/config
+COPY --from=apps /tmp/merged.json /newroot/app/config/projects.json
 RUN set -eux; mkdir -p /newroot/app/data; \
-    chroot /newroot /app/apps/ntfy/ntfy --help > /dev/null; \
     chroot /newroot /app/apps/slash/slash --help > /dev/null; \
+    chroot /newroot /usr/bin/node --version; \
     chroot /newroot /app/apps/rclone/rclone version; \
     chroot /newroot /app/launcher/launcher -check
 
