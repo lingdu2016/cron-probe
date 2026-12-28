@@ -86,8 +86,13 @@ Docker Hub 的 `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN` 是可选的 Secrets,用
 - `url` 和 `image` 二选一;用 `image` 或压缩包时必须填 `path`。
 - `memoryMB` 必填。
 - Node 项目用 `node` 填入口文件。
-- 可用字段:`url`、`image`、`path`、`sha256`、`node`、`args`、`memoryMB`、`env`、`requireEnv`、`enabled`、`port`、`hostEnv`、`route`、`ignore`、`cron`。
-- 需要 `postStart`、`ignoreRegex` 等其他字段的项目,要写在 `config__projects.json` 里,或扩展 `merge.sh`。
+- 可用字段:`url`、`image`、`path`、`sha256`、`node`、`args`、`memoryMB`、`env`、`requireEnv`、`enabled`、`port`、`hostEnv`、`route`、`routes`、`bin`、`workdir`、`envPrefix`、`originOnlyEnv`、`ignore`、`ignoreRegex`、`wake`、`wakeWithAuth`、`postStart`、`dirs`、`symlinks`、`templates`、`files`、`cron`。
+- `templates` 引用的模板文件需放在仓库里,文件名以 `config__` 开头。
+
+## 控制构建哪些项目
+
+- 可选项目:在它的 `config__apps__*.json` 里设 `"enabled": false`,就不会下载和打包。
+- 内置项目:`"enabled": false` 只是不运行,程序仍会打进镜像;要彻底去掉,需要同时修改 `Dockerfile`。
 
 ## 升级
 
