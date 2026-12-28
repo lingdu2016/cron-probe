@@ -1,88 +1,105 @@
-# Slash + ntfy + OpenTodo 单应用部署
+# nibrun-cloudflare-launcher
 
-浏览器 → 项目域名(Cloudflare Worker)→ 平台唯一链接 → Go 启动器 → 127.0.0.1:端口
+把多个自托管服务打包进一个镜像,由启动器按需启动:访问时启动,闲置后停止,内存不够时停掉最久没用的项目。外部访问经 Cloudflare Worker 转发,监听端口 `58091`。
 
-下面用 aaa.comz 代表平台链接,example.com 代表你的域名。
+## 内置项目
 
-## 一、构建镜像
-1. 建议新建一个 GitHub 仓库,把压缩包里的全部内容传到仓库根目录(包括隐藏的 .github 文件夹;
-   网页传不上时用 Add file → Create new file,文件名输入 .github/workflows/docker.yml)。
-2. 如果原 versions.env 里固定过 SLASH_IMAGE,沿用原值。
-3. 推送到 main 后,在 Actions 里等构建完成,摘要页会显示 ghcr.io/用户名/仓库名@sha256:…
-4. 仓库或镜像为私有时,在 nibrun 配置拉取凭证,或把 Package 设为 Public。
+固定写在 `config__projects.json` 和 `Dockerfile` 里,不需要其他配置文件。
 
-## 二、nibrun 设置
-| 字段 | 值 |
+| 项目 | 用途 | 内存预算 |
+|---|---|---|
+| slash | 短链接和书签,方便跳转各项目 | 60 MB |
+| filebrowser | 查看和管理数据文件 | 90 MB |
+
+`rclone` 也是内置的,目前已停用(本平台有持久存储)。内置项目合计 150 MB,总上限 230 MB。
+
+## 可选项目
+
+只有仓库里存在对应的 `config__apps__<项目名>.json`,构建时才会安装。删掉文件或设 `"enabled": false`,重新构建后就不包含它。
+
+| 项目 | 用途 | 配置文件 | 内存预算 | 需要的环境变量 |
+|---|---|---|---|---|
+| anylisten | 音乐播放服务 | `config__apps__anylisten.json` | 120 MB | `ANYLISTEN_HOST`、`ADMIN_PASSWORD` |
+
+加上 anylisten 后合计 270 MB,超过总上限。放不下时启动器会停掉最久没用的项目;如果其他项目都在使用中,会提示稍后再试。
+
+## 目录结构
+
+仓库文件名中的 `__` 代表文件夹,构建时自动还原。
+
+| 文件 | 说明 |
 |---|---|
-| Image reference | 上一步的 ghcr.io/…@sha256:… |
-| Program | /app/launcher/launcher |
-| Working directory | /app |
-| HTTP port | 58091 |
-| HTTP access | Public |
+| `Dockerfile` | 镜像构建 |
+| `versions.env` | filebrowser、rclone、Slash 的版本 |
+| `config__projects.json` | 全局限制和内置项目 |
+| `config__apps__*.json` | 单独添加的项目 |
+| `scripts__merge.sh` | 把单独的项目配置合并进主配置 |
+| `scripts__install.sh` | 构建时下载安装单独添加的项目 |
+| `launcher__*` | 启动器源码(Go) |
+| `.github/workflows/deploy.yml` | 构建并推送镜像 |
 
-环境变量:
+## 环境变量
 
-| 变量 | 说明 |
-|---|---|
-| PROXY_KEY | 随机长字符串(至少 16 位,可用 `openssl rand -hex 32`),与 Worker 相同 |
-| SLASH_HOST | slash.example.com(只填域名,不带 https://) |
-| NTFY_HOST | ntfy.example.com |
-| TODO_HOST | todo.example.com |
-| ADMIN_PASSWORD | ntfy 管理员密码,至少 8 位(用户名默认 admin) |
-| OPENTODO_SETUP_TOKEN | 创建 OpenTodo 首个账号时填写,至少 12 位 |
-| RCLONE_KOOFR_USER / RCLONE_KOOFR_PASSWORD_PLAIN | 可选,每日备份到 Koofr 用 |
+| 变量 | 必填 | 说明 |
+|---|---|---|
+| `PROXY_KEY` | 是 | 至少 16 位,与 Cloudflare Worker 一致 |
+| `SLASH_HOST` | 是 | Slash 的域名 |
+| `FILES_HOST` | 是 | File Browser 的域名 |
+| `ANYLISTEN_HOST` | 添加 anylisten 时必填 | AnyListen 的域名 |
+| `ADMIN_PASSWORD` | 是 | 至少 8 位 |
+| `ADMIN_USERNAME` | 否 | 默认 `admin` |
 
-不需要备份:把 config__projects.json 里 rclone 的 enabled 改成 false。
+域名只填域名本身,不带 `https://`,每个项目的域名不能相同。
 
-## 三、Cloudflare(二选一)
-域名须已托管在 Cloudflare。三个子域名如果已有 DNS 记录,先删除。
+## 构建与部署
 
-### 方法 A:网页操作
-1. Workers & Pages → Create → 从 Hello World 模板创建 → Deploy。
-2. Edit code,用 worker/worker.js 的内容整个替换 → Deploy。
-3. Settings → Variables and Secrets:
-   - ORIGIN(Text)= https://aaa.comz
-   - PROXY_KEY(Secret)= 与 nibrun 相同
-4. Settings → Domains & Routes → Add → Custom domain,依次添加三个子域名。
-5. 同一页面关闭 workers.dev 地址。
+1. 提交代码到 `main` 分支(或手动运行工作流),GitHub Actions 会构建镜像。
+2. 镜像推送到 `ghcr.io/<用户名>/<仓库名>:latest`(全部小写)。
+3. 在部署平台手动更新镜像,并为 `/app/data` 挂载持久存储。
 
-### 方法 B:命令行
-先修改 worker/wrangler.toml 里的三个域名和 ORIGIN,然后:
+Docker Hub 的 `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN` 是可选的 Secrets,用于避免拉取限流。
 
-    cd worker
-    npx wrangler login
-    npx wrangler deploy
-    npx wrangler secret put PROXY_KEY
+## 添加新项目
 
-## 四、验证(按顺序)
-1. 打开 https://ntfy.example.com/__gw/ping
-   应显示 `ok host="ntfy.example.com" known=true`。另两个域名同样检查。
-2. 打开三个项目,立即完成账号设置:
-   - Slash:注册第一个账号(公开地址,别拖延)
-   - ntfy:admin + ADMIN_PASSWORD
-   - OpenTodo:注册首个账号,填 OPENTODO_SETUP_TOKEN
-3. 等应用休眠后直接访问项目域名,确认能唤醒。
-4. https://aaa.comz/slash、/ntfy、/todo 会跳到对应域名。
-5. 手机 ntfy 客户端的服务器地址改成 https://ntfy.example.com。
+1. 新建 `config__apps__<项目名>.json`,项目名只能用小写字母、数字、`-` 和 `_`。
+2. 在部署平台添加 `<项目名大写>_HOST`(`-` 换成 `_`)。
+3. 在 Cloudflare Worker 添加同一个域名。
+4. 提交并重新部署。
 
-## 常见问题
-| 现象 | 检查 |
-|---|---|
-| ping 显示 404 Not Found | 两边 PROXY_KEY 不一致,或平台没有传递自定义请求头 |
-| known=false | *_HOST 与访问的域名不一致 |
-| 打不开、522/502 类错误 | ORIGIN 是否正确;平台是否拦截 Worker 请求 |
-| “启动中”一直刷新或启动失败 | 看 nibrun 日志 |
-| “内存不足,请刷新页面” | 内存保护:刷新当前页面,会停掉闲置最久的项目 |
+示例(版本和地址请换成实际值):
 
-## 行为说明
-- 项目闲置 4 分钟停止,合计内存预算 230 MB,见 config__projects.json 的 limits。
-- ntfy 订阅长连接和 OpenTodo 实时同步连接不算活动;休眠期间客户端收不到推送。
-- 开着的页面或客户端定期请求时,应用可能一直不休眠。
-- 上传大小和请求次数受 Cloudflare Workers 套餐限制。
-- 本版本只含这三个项目。在原应用上直接替换时,其他项目会下线(/app/data 里的数据不会被删除);
-  Slash、ntfy 沿用原数据目录。替换前请先备份。
+```jsonc
+// 注释必须单独占一行
+{
+  "url": "https://example.com/myapp-linux-amd64",
+  "sha256": "",
+  "memoryMB": 60,
+  "env": {
+    "LISTEN_ADDR": "127.0.0.1:${PORT}",
+    "DATA_DIR": "${DATA}/myapp"
+  }
+}
+```
 
-## 验证范围
-已测(本地 Cloudflare Worker 运行时 + 启动器 + ntfy 2.39.0 + OpenTodo 1.28.0):
-域名分流、按需启动、闲置停止与重启、ntfy 发布/读取/WebSocket、OpenTodo 注册/登录/实时同步、快捷跳转、无密钥请求被拒。
-未测:真实的 Slash(用替身程序测的)、Docker 镜像构建、nibrun 平台、浏览器页面操作。
+监听地址和数据目录的变量名因项目而异,以项目文档为准。
+
+- `url` 和 `image` 二选一;用 `image` 或压缩包时必须填 `path`。
+- `memoryMB` 必填。
+- Node 项目用 `node` 填入口文件。
+- 可用字段:`url`、`image`、`path`、`sha256`、`node`、`args`、`memoryMB`、`env`、`requireEnv`、`enabled`、`port`、`hostEnv`、`route`、`ignore`、`cron`。
+- 需要 `postStart`、`ignoreRegex` 等其他字段的项目,要写在 `config__projects.json` 里,或扩展 `merge.sh`。
+
+## 升级
+
+- filebrowser、rclone、Slash:改 `versions.env`。
+- 可选项目:改各自 `config__apps__*.json` 里的 `url`、`sha256` 或 `image`。
+
+## 数据与备份
+
+数据保存在 `/app/data`,共享文件在 `/app/data/files`。本部署依靠持久存储,没有自动备份,重要数据请另行保存。
+
+如果换到没有持久存储的平台:
+
+- 启动器只带备份功能,**没有自动恢复**,需要另外实现。
+- 启用 `rclone` 后,默认备份到 Koofr,设置在 `data/rclone/backup.conf`。
+- 备份通知默认发给同一启动器内的 ntfy。没有本地 ntfy 时,设 `notify = no`,或修改 `notifyBackup` 函数。
