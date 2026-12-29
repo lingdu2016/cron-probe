@@ -1,0 +1,92 @@
+name: 清理构建记录
+
+on:
+  release:
+    types: [deleted]
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: '要删除的版本号,多个用空格或逗号分隔;留空 = 只把 README 和现有 Release 对齐'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-cleanup
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Clean up
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSIONS: ${{ inputs.versions }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          pattern='^[0-9]{8}-[0-9a-f]{7}$'
+
+          # 一、手动填了版本号:删除对应的 Release 和标签
+          for v in $(echo "$VERSIONS" | tr ',' ' '); do
+            if ! [[ "$v" =~ $pattern ]]; then
+              echo "版本号格式不对,跳过: $v"
+              continue
+            fi
+            if gh release view "$v" > /dev/null 2>&1; then
+              gh release delete "$v" --yes --cleanup-tag
+              echo "已删除 Release: $v"
+            else
+              echo "没有这个 Release: $v"
+            fi
+          done
+
+          # 二、README 里找不到对应 Release 的行,删掉,并清理标签(镜像不删)
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          for attempt in 1 2 3; do
+            git fetch -q origin "$BRANCH"
+            git reset -q --hard "origin/$BRANCH"
+            gh release list --limit 1000 --json tagName --jq '.[].tagName' > /tmp/releases
+
+            python3 - <<'PY'
+          import re
+          alive = set(open('/tmp/releases').read().split())
+          start, end = '<!-- builds:start -->', '<!-- builds:end -->'
+          text = open('README.md', encoding='utf-8').read()
+          gone = []
+          if start in text and end in text:
+              head, rest = text.split(start, 1)
+              body, tail = rest.split(end, 1)
+              keep = []
+              for line in body.splitlines():
+                  m = re.match(r'\| \[(\d{8}-[0-9a-f]{7})\]', line)
+                  if m and m.group(1) not in alive:
+                      gone.append(m.group(1))
+                  else:
+                      keep.append(line)
+              if gone:
+                  open('README.md', 'w', encoding='utf-8').write(head + start + '\n'.join(keep) + '\n' + end + tail)
+          open('/tmp/gone', 'w').write('\n'.join(gone) + '\n')
+          PY
+
+            git add README.md
+            if git diff --cached --quiet; then
+              echo 'README 不需要修改'
+              break
+            fi
+            git commit -q -m 'docs: 清理构建记录 [skip ci]'
+            if git push -q origin "HEAD:$BRANCH"; then break; fi
+            [ "$attempt" -lt 3 ] || { echo 'README 推送失败' >&2; exit 1; }
+          done
+
+          for v in $(cat /tmp/gone); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$v" > /dev/null 2>&1 && echo "已删除标签: $v" || true
+          done
