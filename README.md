@@ -9,6 +9,7 @@
 <!-- builds:start -->
 | 版本号 | 包含的项目 | 镜像地址 |
 |---|---|---|
+| [20261229-34ea16c](https://github.com/lingdu2016/cron-probe/releases/tag/20261229-34ea16c) | slash、filebrowser | `ghcr.io/lingdu2016/cron-probe:sha-34ea16c` |
 | [20261229-fc40b2e](https://github.com/lingdu2016/cron-probe/releases/tag/20261229-fc40b2e) | slash、filebrowser | `ghcr.io/lingdu2016/cron-probe:sha-fc40b2e` |
 <!-- builds:end -->
 
