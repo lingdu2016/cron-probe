@@ -27,6 +27,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # 项目排序要读完整提交记录
 
       - uses: docker/setup-buildx-action@v4
 
@@ -104,6 +106,16 @@ jobs:
                      if re.match(r'[A-Z0-9_]+=', l))
           items = [p for p in cfg['projects'] if p.get('enabled') and not p.get('cronOnly')]
 
+          # 内置项目按配置里的顺序;可选项目按配置文件第一次提交的时间,新加的排最后
+          def added(p):
+              if not p.get('install'):
+                  return 0
+              out = subprocess.check_output(['git', 'log', '--diff-filter=A', '--no-renames', '--format=%ct', '--',
+                                             f"config__apps__{p['name']}.json"], text=True).split()
+              return int(out[-1]) if out else float('inf')
+
+          items.sort(key=added)
+
           def short_image(v):
               if '@sha256:' in v:
                   return 'sha256:' + v.split('@sha256:')[1][:8] + '…'
@@ -134,22 +146,27 @@ jobs:
           ref = f"{e['IMAGE']}:sha-{e['GITHUB_SHA'][:7]}"
           now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
           subject = subprocess.check_output(['git', 'log', '-1', '--pretty=%s'], text=True).strip()
-          # 环境变量说明:按镜像里实际包含的项目生成,只写填法,不写任何真实值
-          need = {}  # 变量名 -> 最小长度
+          # 环境变量说明:公共变量在前,其余按项目排在一起;只写填法,不写任何真实值
+          need, users = {}, {}  # 变量名 -> 最小长度 / 用到它的项目
           for p in items:
               for k, n in (p.get('requireEnv') or {}).items():
                   need[k] = max(n, need.get(k, 0))
-          env_rows = [('PROXY_KEY', '是', '至少 16 位随机字符,和 Worker 里的完全一致', '用密码生成器生成')]
-          for k, n in need.items():
-              if k != 'PROXY_KEY':
-                  env_rows.append((f'{k}', '是', f'至少 {n} 位', '自己设定'))
+                  users.setdefault(k, []).append(p['name'])
+          env_rows = [('PROXY_KEY', '公共', '是', '至少 16 位随机字符,和 Worker 里的完全一致', '用密码生成器生成')]
+          for k, names_ in users.items():
+              if len(names_) > 1 and k != 'PROXY_KEY':
+                  env_rows.append((k, '公共', '是', f"至少 {need[k]} 位({'、'.join(names_)} 共用)", '自己设定'))
           for p in items:
-              env_rows.append((p['hostEnv'], '是', f"{p['name']} 的域名,不带 `https://` 和路径,不能和别的项目重复", f"`{p['name']}.example.com`"))
+              name = p['name']
+              env_rows.append((p['hostEnv'], name, '是', '只填域名,不带 `https://` 和路径,不能和别的项目重复', f'`{name}.example.com`'))
+              for k in (p.get('requireEnv') or {}):
+                  if len(users[k]) == 1 and k != 'PROXY_KEY':
+                      env_rows.append((k, name, '是', f'至少 {need[k]} 位', '自己设定'))
           user = (cfg.get('defaults') or {}).get('ADMIN_USERNAME', 'admin')
-          env_rows.append(('ADMIN_USERNAME', '否', f'管理员用户名,不填就是 `{user}`', f'`{user}`'))
+          env_rows.append(('ADMIN_USERNAME', '公共', '否', f'管理员用户名,不填就是 `{user}`', f'`{user}`'))
           total = cfg['limits']['totalMB']
-          env_rows.append(('TOTAL_MB', '否', f'内存上限(MB),不填就是 {total};平台内存小于它时要设小一些', '`230`'))
-          env_table = '\n'.join(f'| `{k}` | {r} | {how} | {ex} |' for k, r, how, ex in env_rows)
+          env_rows.append(('TOTAL_MB', '公共', '否', f'内存上限(MB),不填就是 {total};平台内存小于它时要设小一些', '`230`'))
+          env_table = '\n'.join(f'| `{k}` | {o} | {r} | {how} | {ex} |' for k, o, r, how, ex in env_rows)
           fence = '`' * 3
           rows = '\n'.join(f"| {p['name']} | {'可选' if p.get('install') else '内置'} | {version(p)} | {sleep(p)} |" for p in items)
 
@@ -161,7 +178,7 @@ jobs:
               '**固定摘要地址(内容不会变)**', fence, f"{e['IMAGE']}@{e['DIGEST']}", fence, '',
               '**部署用 Dockerfile**', fence + 'dockerfile', f'FROM {ref}', f"EXPOSE {cfg['listenDefault']}", fence, '',
               '**需要的环境变量(在部署平台填写)**', '',
-              '| 变量 | 必填 | 怎么填 | 示例 |', '|---|---|---|---|', env_table, '',
+              '| 变量 | 所属 | 必填 | 怎么填 | 示例 |', '|---|---|---|---|---|', env_table, '',
               '**Cloudflare Worker(另外设置)**', '',
               '| 变量 | 怎么填 |', '|---|---|',
               '| `ORIGIN` | 平台给的地址,带 `https://` |',
