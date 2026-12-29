@@ -1,4 +1,5 @@
-ARG SLASH_IMAGE
+# 版本默认值:平台直接拉仓库构建时使用;GitHub Actions 会用 versions.env 覆盖
+ARG SLASH_IMAGE=yourselfhosted/slash:latest
 FROM ${SLASH_IMAGE} AS slash
 
 # 仓库里文件名中的 "__" 代表文件夹
@@ -17,8 +18,8 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/launcher .
 
 FROM alpine:3.22 AS apps
 RUN apk add --no-cache curl unzip
-ARG FILEBROWSER_VERSION
-ARG RCLONE_VERSION
+ARG FILEBROWSER_VERSION=v2.1.0-stable
+ARG RCLONE_VERSION=v1.76.1
 RUN set -eux; \
     : "${FILEBROWSER_VERSION:?}" "${RCLONE_VERSION:?}"; \
     mkdir -p /apps/filebrowser /apps/rclone; \
@@ -41,39 +42,22 @@ COPY --from=restore /out/scripts /tmp/scripts
 RUN sh /tmp/scripts/merge.sh /tmp/config/projects.json /tmp/config/apps /tmp/merged.json && \
     sh /tmp/scripts/install.sh /tmp/merged.json /apps
 
-# Node 运行环境(any-listen 需要)
-FROM alpine:3.22 AS runtime
-RUN apk add --no-cache nodejs icu-data-full tzdata ca-certificates libstdc++ && \
-    mkdir -p /rootfs/usr/bin /rootfs/usr/share /rootfs/etc /rootfs/tmp && \
-    chmod 1777 /rootfs/tmp && \
-    cp /usr/bin/node /rootfs/usr/bin/node && \
-    ldd /usr/bin/node | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^\//) print $i }' | sort -u | while read -r f; do \
-      [ -f "$f" ] || continue; \
-      mkdir -p "/rootfs$(dirname "$f")"; \
-      cp -L "$f" "/rootfs$f"; \
-    done && \
-    cp -a /usr/share/icu /rootfs/usr/share/icu && \
-    cp -a /usr/share/zoneinfo /rootfs/usr/share/zoneinfo && \
-    cp -a /etc/ssl /rootfs/etc/ssl
+# 最终镜像:完整 alpine(带 shell 和 apk)。nodejs 供 any-listen 使用
+# 以后某个项目缺系统库,加在下面的 apk add 里
+FROM alpine:3.22
+RUN apk add --no-cache nodejs icu-data-full tzdata ca-certificates libstdc++
+COPY --from=apps /apps /app/apps
+COPY --from=slash /usr/local/slash/slash /app/apps/slash/slash
+COPY --from=launcher /out/launcher /app/launcher/launcher
+COPY --from=restore /out/config /app/config
+COPY --from=apps /tmp/merged.json /app/config/projects.json
+# 构建时自检
+RUN set -eux; mkdir -p /app/data; \
+    /app/apps/slash/slash --help > /dev/null; \
+    node --version; \
+    /app/apps/rclone/rclone version; \
+    /app/launcher/launcher -check
 
-# 在只含最终文件的空环境里检查
-FROM alpine:3.22 AS isolated
-COPY --from=runtime /rootfs/ /newroot/
-COPY --from=apps /apps /newroot/app/apps
-COPY --from=slash /usr/local/slash/slash /newroot/app/apps/slash/slash
-COPY --from=launcher /out/launcher /newroot/app/launcher/launcher
-COPY --from=restore /out/config /newroot/app/config
-COPY --from=apps /tmp/merged.json /newroot/app/config/projects.json
-RUN set -eux; mkdir -p /newroot/app/data; \
-    chroot /newroot /app/apps/slash/slash --help > /dev/null; \
-    chroot /newroot /usr/bin/node --version; \
-    chroot /newroot /app/apps/rclone/rclone version; \
-    chroot /newroot /app/launcher/launcher -check
-
-# 不放 busybox 等工具,crontab 由 nibrun 基础环境提供
-FROM scratch
-COPY --from=isolated /newroot/ /
-ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 WORKDIR /app
 VOLUME /app/data
 EXPOSE 58091

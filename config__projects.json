@@ -7,7 +7,7 @@
     "ADMIN_USERNAME": "admin"
   },
   "limits": {
-    "totalMB": 230,
+    "totalMB": 400,
     "idleSeconds": 240,
     "startTimeoutSeconds": 30,
     "stopGraceSeconds": 10,
@@ -24,6 +24,7 @@
     {
       "name": "slash",
       "enabled": true,
+      "sleep": false,
       "port": 14610,
       "hostEnv": "SLASH_HOST",
       "route": "/slash",

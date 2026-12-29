@@ -96,6 +96,9 @@ type Service struct {
 	PostStart    [][]string        `json:"postStart"`    // 项目就绪后执行的命令(如创建账号)
 	Cron         []CronJob         `json:"cron"`         // 可选定时任务;由启动器统一注册
 	CronOnly     bool              `json:"cronOnly"`     // 仅执行 Cron,不注册 HTTP 服务
+	// 【休眠设置】sleep 不写或 true = 闲置休眠;false = 常驻。idleSeconds 为 0 = 用全局值
+	Sleep       *bool `json:"sleep"`
+	IdleSeconds int   `json:"idleSeconds"`
 
 	HostEnv string `json:"hostEnv"` // 存放本项目公开域名的环境变量名,如 NTFY_HOST
 
@@ -171,6 +174,9 @@ func check() []string {
 		}
 		if p.CronOnly && len(p.Cron) == 0 {
 			errs = append(errs, fmt.Sprintf("%s: cronOnly 项目至少需要一个 Cron 任务", p.Name))
+		}
+		if p.IdleSeconds < 0 {
+			errs = append(errs, fmt.Sprintf("%s:idleSeconds 不能小于 0", p.Name))
 		}
 		if !p.CronOnly {
 			if p.HostEnv == "" {
@@ -337,13 +343,62 @@ func (g *Group) alive() bool {
 	return false
 }
 
+// 【休眠设置】组里只要有一个项目 sleep=false,整组常驻。
+func (g *Group) noSleep() bool {
+	for _, s := range g.members {
+		if s.Sleep != nil && !*s.Sleep {
+			return true
+		}
+	}
+	return false
+}
+
+// 【休眠设置】本组的闲置时间:各项目取值(没写用全局值)里最长的。
+func (g *Group) idleLimit() time.Duration {
+	limit := 0
+	for _, s := range g.members {
+		n := s.IdleSeconds
+		if n <= 0 {
+			n = cfg.Limits.IdleSeconds
+		}
+		if n > limit {
+			limit = n
+		}
+	}
+	return seconds(limit)
+}
+
+// 【休眠设置】拉起常驻项目;崩溃后也靠它重启(连续崩溃时等冷却结束)。
+func keepRunning() {
+	if isPaused() {
+		return
+	}
+	var need []*Group
+	mu.Lock()
+	for _, g := range groups {
+		if !g.noSleep() {
+			continue
+		}
+		for _, s := range g.members {
+			if s.cmd == nil && time.Now().After(s.blocked) {
+				need = append(need, g)
+				break
+			}
+		}
+	}
+	mu.Unlock()
+	for _, g := range need {
+		ensure(g, false)
+	}
+}
+
 // 找出最久没访问且不忙的组,并标记为正在停止。
 func pickVictim(except *Group) *Group {
 	mu.Lock()
 	defer mu.Unlock()
 	var v *Group
 	for _, g := range groups {
-		if g != except && g.alive() && g.active == 0 && (v == nil || g.last.Before(v.last)) {
+		if g != except && !g.noSleep() && g.alive() && g.active == 0 && (v == nil || g.last.Before(v.last)) {
 			v = g
 		}
 	}
@@ -393,7 +448,7 @@ func makeRoom(g *Group, canEvict bool) error {
 		mu.Lock()
 		others, busy := 0, 0
 		for _, o := range groups {
-			if o != g && o.alive() {
+			if o != g && !o.noSleep() && o.alive() {
 				others++
 				if o.active > 0 {
 					busy++
@@ -774,6 +829,12 @@ func serve(services []*Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		if !fromWorker(r) {
+			// 【健康检查】固定返回 200,不唤醒任何项目
+			if path == "/healthz" {
+				w.Header().Set("Cache-Control", "no-store")
+				fmt.Fprintln(w, "ok")
+				return
+			}
 			// 直接访问平台链接:只提供快捷跳转和旧 Service Worker 清理
 			if match(cfg.KillServiceWorkers, path) {
 				w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
@@ -884,7 +945,7 @@ func monitor() {
 		opMu.Lock()
 		for _, g := range groups {
 			mu.Lock()
-			idle := g.alive() && g.active == 0 && time.Since(g.last) >= seconds(cfg.Limits.IdleSeconds)
+			idle := !g.noSleep() && g.alive() && g.active == 0 && time.Since(g.last) >= g.idleLimit()
 			g.stopping = g.stopping || idle
 			mu.Unlock()
 			if idle {
@@ -895,7 +956,7 @@ func monitor() {
 			mu.Lock()
 			n := 0
 			for _, g := range groups {
-				if g.alive() {
+				if g.alive() && !g.noSleep() {
 					n++
 				}
 			}
@@ -911,6 +972,7 @@ func monitor() {
 			}
 		}
 		opMu.Unlock()
+		keepRunning()
 	}
 }
 
@@ -969,19 +1031,83 @@ func walkMatch(rootDir, needle string, maxDepth int, limit int) []string {
 	return hits
 }
 
-const (
-	cronBegin = "# BEGIN NIBRUN-STACK MANAGED CRON"
-	cronEnd   = "# END NIBRUN-STACK MANAGED CRON"
-)
+// 【内置定时器】解析五段表达式:分 时 日 月 周(支持 * , - /),按 UTC 计算。
+type cronSpec struct {
+	min, hour, dom, month, dow uint64
+	domStar, dowStar           bool
+}
+
+func cronField(field string, lo, hi int) (uint64, error) {
+	var bits uint64
+	for _, part := range strings.Split(field, ",") {
+		base, stepText, hasStep := strings.Cut(part, "/")
+		step, from, to := 1, lo, hi
+		var err error
+		if hasStep {
+			if step, err = strconv.Atoi(stepText); err != nil || step < 1 {
+				return 0, fmt.Errorf("步长不合法: %q", part)
+			}
+		}
+		if base != "*" {
+			a, b, isRange := strings.Cut(base, "-")
+			if from, err = strconv.Atoi(a); err != nil {
+				return 0, fmt.Errorf("只支持数字和 * , - /: %q", part)
+			}
+			switch {
+			case isRange:
+				if to, err = strconv.Atoi(b); err != nil {
+					return 0, fmt.Errorf("范围不合法: %q", part)
+				}
+			case !hasStep:
+				to = from
+			}
+		}
+		if from < lo || to > hi || from > to {
+			return 0, fmt.Errorf("超出范围 %d-%d: %q", lo, hi, part)
+		}
+		for v := from; v <= to; v += step {
+			bits |= 1 << uint(v)
+		}
+	}
+	return bits, nil
+}
+
+func parseCron(schedule string) (cronSpec, error) {
+	var c cronSpec
+	f := strings.Fields(schedule)
+	if len(f) != 5 {
+		return c, fmt.Errorf("schedule 必须是五段 Cron 表达式")
+	}
+	var err error
+	targets := []*uint64{&c.min, &c.hour, &c.dom, &c.month, &c.dow}
+	limits := [][2]int{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 7}}
+	for i, t := range targets {
+		if *t, err = cronField(f[i], limits[i][0], limits[i][1]); err != nil {
+			return c, err
+		}
+	}
+	if c.dow&(1<<7) != 0 { // 7 和 0 都表示周日
+		c.dow |= 1
+	}
+	c.domStar, c.dowStar = strings.HasPrefix(f[2], "*"), strings.HasPrefix(f[4], "*")
+	return c, nil
+}
+
+func (c cronSpec) matches(t time.Time) bool {
+	has := func(bits uint64, v int) bool { return bits&(1<<uint(v)) != 0 }
+	if !has(c.min, t.Minute()) || !has(c.hour, t.Hour()) || !has(c.month, int(t.Month())) {
+		return false
+	}
+	dom, dow := has(c.dom, t.Day()), has(c.dow, int(t.Weekday()))
+	if c.domStar || c.dowStar {
+		return dom && dow
+	}
+	return dom || dow // 与系统 cron 一致:日和周都指定时,满足一个即可
+}
 
 func validateCronSchedule(schedule string) error {
-	if strings.ContainsAny(schedule, "\r\n") {
-		return fmt.Errorf("schedule 不能包含换行符")
-	}
-	if len(strings.Fields(schedule)) != 5 {
-		return fmt.Errorf("schedule 必须是五段 Cron 表达式")
-	}
-	return nil
+	_, err := parseCron(schedule)
+	return err
 }
 
 func cronBinPath(s *Service, job CronJob) string {
@@ -994,123 +1120,53 @@ func cronBinPath(s *Service, job CronJob) string {
 	return filepath.Join(root, "apps", s.Name, job.Bin)
 }
 
-func shellQuote(v string) string {
-	return "'" + strings.ReplaceAll(v, "'", "'\"'\"'") + "'"
-}
-
-// 只替换启动器自己的区块,保留用户和平台写入的其他 Cron 任务。
-func replaceManagedCron(existing, managed string) (string, error) {
-	lines := strings.Split(strings.TrimRight(existing, "\n"), "\n")
-	if len(lines) == 1 && lines[0] == "" {
-		lines = nil
-	}
-	begin, end := -1, -1
-	for i, line := range lines {
-		switch line {
-		case cronBegin:
-			if begin >= 0 || end >= 0 {
-				return "", fmt.Errorf("crontab 管理区块标记重复或顺序错误")
-			}
-			begin = i
-		case cronEnd:
-			if begin < 0 || end >= 0 {
-				return "", fmt.Errorf("crontab 管理区块结束标记异常")
-			}
-			end = i
-		}
-	}
-	if (begin >= 0) != (end >= 0) || (begin >= 0 && end < begin) {
-		return "", fmt.Errorf("crontab 管理区块标记不完整")
-	}
-	if begin >= 0 {
-		lines = append(lines[:begin], lines[end+1:]...)
-	}
-	base := strings.TrimRight(strings.Join(lines, "\n"), "\n")
-	managed = strings.TrimSpace(managed)
-	if managed == "" {
-		if base == "" {
-			return "", nil
-		}
-		return base + "\n", nil
-	}
-	block := cronBegin + "\n" + managed + "\n" + cronEnd
-	if base == "" {
-		return block + "\n", nil
-	}
-	return base + "\n\n" + block + "\n", nil
-}
-
-func readCrontab() (string, error) {
-	if _, err := exec.LookPath("crontab"); err != nil {
-		return "", fmt.Errorf("找不到 crontab 命令: %w", err)
-	}
-	out, err := exec.Command("crontab", "-l").CombinedOutput()
-	if err == nil {
-		return string(out), nil
-	}
-	if strings.Contains(strings.ToLower(string(out)), "no crontab") {
-		return "", nil
-	}
-	return "", fmt.Errorf("读取 crontab 失败: %w: %s", err, strings.TrimSpace(string(out)))
-}
-
-func registerProjectCrons() error {
-	var entries []string
+// 【内置定时器】启动器自己计时,不依赖系统的 crontab/crond。
+// 每个任务用子进程 "launcher cron 项目名 序号" 执行,同一任务未结束时会跳过。
+func startScheduler() error {
 	self, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("获取启动器路径失败: %w", err)
 	}
-	self, err = filepath.Abs(self)
-	if err != nil {
-		return err
+	type task struct {
+		spec  cronSpec
+		name  string
+		index int
 	}
+	var tasks []task
 	for _, s := range cfg.Projects {
 		if !s.Enabled {
 			continue
 		}
 		for i, job := range s.Cron {
-			if err := validateCronSchedule(job.Schedule); err != nil {
+			spec, err := parseCron(job.Schedule)
+			if err != nil {
 				return fmt.Errorf("项目 %s cron[%d]: %w", s.Name, i, err)
 			}
-			command := strings.Join([]string{
-				shellQuote(self), "cron", shellQuote(s.Name), strconv.Itoa(i),
-			}, " ")
-			entries = append(entries, job.Schedule+" "+command)
+			tasks = append(tasks, task{spec, s.Name, i})
 		}
 	}
-	existing, err := readCrontab()
-	if err != nil {
-		return err
-	}
-	managed := strings.Join(entries, "\n")
-	next, err := replaceManagedCron(existing, managed)
-	if err != nil {
-		return err
-	}
-	if next == existing {
-		log.Printf("[cron] 任务表没有变化,跳过更新")
+	if len(tasks) == 0 {
 		return nil
 	}
-	if next == "" {
-		out, err := exec.Command("crontab", "-r").CombinedOutput()
-		if err != nil && !strings.Contains(strings.ToLower(string(out)), "no crontab") {
-			return fmt.Errorf("清理启动器 Cron 失败: %w: %s", err, strings.TrimSpace(string(out)))
+	log.Printf("[cron] 已启用 %d 个定时任务(UTC 时间)", len(tasks))
+	go func() {
+		for {
+			next := time.Now().Truncate(time.Minute).Add(time.Minute)
+			time.Sleep(time.Until(next))
+			for _, t := range tasks {
+				if !t.spec.matches(next.UTC()) {
+					continue
+				}
+				go func(name string, index int) {
+					c := exec.Command(self, "cron", name, strconv.Itoa(index))
+					c.Stdout, c.Stderr = os.Stdout, os.Stderr
+					if err := c.Run(); err != nil {
+						log.Printf("[cron] %s[%d] 失败: %v", name, index, err)
+					}
+				}(t.name, t.index)
+			}
 		}
-		log.Printf("[cron] 已移除启动器管理的任务,保留其他任务")
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "crontab", "-")
-	cmd.Stdin = strings.NewReader(next)
-	out, err := cmd.CombinedOutput()
-	if ctx.Err() == context.DeadlineExceeded {
-		return fmt.Errorf("写入 crontab 超时")
-	}
-	if err != nil {
-		return fmt.Errorf("更新 crontab 失败: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-	log.Printf("[cron] 已注册 %d 个项目定时任务", len(entries))
+	}()
 	return nil
 }
 
@@ -1759,6 +1815,14 @@ func main() {
 		fmt.Println("配置检查通过")
 		return
 	}
+	// 【内存上限】环境变量 TOTAL_MB 覆盖配置里的 totalMB,换平台不用改代码
+	if v := strings.TrimSpace(os.Getenv("TOTAL_MB")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			log.Fatalf("TOTAL_MB 应为大于 0 的整数,实际是 %q", v)
+		}
+		cfg.Limits.TotalMB = n
+	}
 	for k, v := range cfg.Defaults {
 		if os.Getenv(k) == "" {
 			os.Setenv(k, v)
@@ -1855,8 +1919,8 @@ func main() {
 	go monitor()
 	startControl()
 
-	if err := registerProjectCrons(); err != nil {
-		log.Printf("[cron] 注册项目定时任务失败: %v", err)
+	if err := startScheduler(); err != nil {
+		log.Printf("[cron] 启动定时器失败: %v", err)
 	}
 
 	if len(os.Getenv("PROXY_KEY")) < 16 {
@@ -1865,5 +1929,6 @@ func main() {
 
 	public := env("PORT", env("LISTEN_PORT", cfg.ListenDefault))
 	log.Printf("启动器就绪,监听 0.0.0.0:%s,项目按需启动", public)
+	keepRunning()
 	must(http.ListenAndServe("0.0.0.0:"+public, serve(services)))
 }

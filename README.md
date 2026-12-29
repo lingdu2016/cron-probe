@@ -1,4 +1,4 @@
-# PaaS-cloudflare-launcher
+# nibrun-cloudflare-launcher
 
 把多个自托管服务打包进一个镜像,由启动器按需启动:访问时启动,闲置后停止,内存不够时停掉最久没用的项目。外部访问经 Cloudflare Worker 转发,监听端口 `58091`。
 

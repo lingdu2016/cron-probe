@@ -20,7 +20,7 @@ if [ -d "$dir" ]; then
     grep -v '^[[:space:]]*//' "$f" > "$tmp/$name.json" || true
     jq -e 'type == "object"' "$tmp/$name.json" > /dev/null || fail "JSON 格式错误(检查逗号、引号,注释须单独一行)"
 
-    unknown=$(jq -r '(keys - ["url","image","path","sha256","node","args","memoryMB","env","requireEnv","enabled","port","hostEnv","route","ignore","cron","routes","bin","workdir","envPrefix","originOnlyEnv","wake","wakeWithAuth","ignoreRegex","postStart","dirs","symlinks","templates","files"]) | join(", ")' "$tmp/$name.json")
+    unknown=$(jq -r '(keys - ["url","image","path","sha256","node","args","memoryMB","env","requireEnv","enabled","port","hostEnv","route","ignore","cron","routes","bin","workdir","envPrefix","originOnlyEnv","wake","wakeWithAuth","ignoreRegex","postStart","dirs","symlinks","templates","files","sleep","idleSeconds"]) | join(", ")' "$tmp/$name.json")
     [ -z "$unknown" ] || fail "不认识的字段: $unknown"
     if [ "$(jq -r '.enabled == false' "$tmp/$name.json")" = true ]; then
       echo "[merge] $name 已停用,跳过"
@@ -47,7 +47,7 @@ while read -r name; do
       def pick(v; d): if (v // "") == "" then d else v end;
       ($c.node // "") as $node
     # 这些字段原样交给启动器,写了才带上
-    | ["routes","bin","workdir","envPrefix","originOnlyEnv","wake","wakeWithAuth","ignoreRegex","postStart","dirs","symlinks","templates","files"] as $extra
+    | ["routes","bin","workdir","envPrefix","originOnlyEnv","wake","wakeWithAuth","ignoreRegex","postStart","dirs","symlinks","templates","files","sleep","idleSeconds"] as $extra
     | .groups[$n] = {memoryMB: $c.memoryMB}
     | .projects += [
         {
