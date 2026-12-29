@@ -1,0 +1,59 @@
+// AnyListen 音乐服务
+//
+// 部署前:
+// 1. 在部署平台添加 ANYLISTEN_HOST(只填域名)和 ADMIN_PASSWORD(至少 8 位)
+// 2. 在 Cloudflare Worker 添加同一个域名
+// 升级版本时改 image。
+{
+  // ========== 一、构建开关 ==========
+
+  // true = 打进镜像(默认);false = 不下载、不打包、不运行
+  "enabled": true,
+
+  // ========== 二、程序来源 ==========
+
+  // url 和 image 只填一个
+  "url": "",
+  "image": "lyswhut/any-listen-web-server@sha256:32b53d385173f94dfa8e3d78a959f0d4b29bf7d7bf44f6ee81b82dc13c86ea48",
+  // 用镜像或压缩包时必填
+  "path": "/server",
+  // url 下载文件的校验值
+  "sha256": "",
+
+  // ========== 三、启动配置 ==========
+
+  // Node 项目的入口文件
+  "node": "index.cjs",
+  "args": [],
+  "env": {
+    "BIND_IP": "127.0.0.1",
+    "NODE_ENV": "production",
+    "DATA_PATH": "${DATA}/anylisten",
+    "LOGIN_PWD": "${ADMIN_PASSWORD}",
+    // 允许访问的音乐目录(共享目录)
+    "ALLOW_PUBLIC_DIR": "${DATA}/files",
+    // 限制 Node 内存
+    "NODE_OPTIONS": "--max-old-space-size=80 --max-semi-space-size=2"
+  },
+  "requireEnv": { "ADMIN_PASSWORD": 8 },
+
+  // ========== 四、内存与休眠 ==========
+
+  // 内存预算(MB)
+  "memoryMB": 120,
+  // true = 闲置后休眠(默认);false = 常驻
+  "sleep": true,
+  // 闲置多少秒后休眠;0 = 用全局值
+  "idleSeconds": 0,
+
+  // ========== 五、其他 ==========
+
+  // 0 = 自动分配端口
+  "port": 14630,
+  // "" = 项目名大写_HOST
+  "hostEnv": "",
+  // "" = /项目名
+  "route": "",
+  "ignore": [],
+  "cron": []
+}
