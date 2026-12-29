@@ -1,0 +1,55 @@
+// workjilu 工作日志
+//
+// 部署前:
+// 1. 在部署平台添加 WORKJILU_HOST(只填域名)和 WORKJILU_JWT_SECRET(至少 16 位随机字符)
+// 2. 在 Cloudflare Worker 添加同一个域名
+{
+  // ========== 一、构建开关 ==========
+
+  // true = 打进镜像(默认);false = 不下载、不打包、不运行
+  "enabled": true,
+
+  // ========== 二、程序来源 ==========
+
+  // url 和 image 只填一个
+  "url": "",
+  "image": "ghcr.io/lingdu2016/workjilu@sha256:25edeca2271ff3680cf39fb3ac169c130b46ac5eea734168d641d74f3ee221fc",
+  // 用镜像或压缩包时必填
+  "path": "/app",
+  // url 下载文件的校验值
+  "sha256": "",
+
+  // ========== 三、启动配置 ==========
+
+  // Node 项目的入口文件
+  "node": "start.js",
+  "args": [],
+  "env": {
+    "NODE_ENV": "production",
+    // 数据目录
+    "DATA_DIR": "${DATA}/workjilu",
+    // SQLite 数据库文件
+    "DATABASE_URL": "file:${DATA}/workjilu/worklog.db"
+  },
+  "requireEnv": { "WORKJILU_JWT_SECRET": 16 },
+
+  // ========== 四、内存与休眠 ==========
+
+  // 内存预算(MB)
+  "memoryMB": 50,
+  // true = 闲置后休眠(默认);false = 常驻
+  "sleep": true,
+  // 闲置多少秒后休眠;0 = 用全局值
+  "idleSeconds": 0,
+
+  // ========== 五、其他 ==========
+
+  // 0 = 自动分配端口
+  "port": 0,
+  // "" = 项目名大写_HOST
+  "hostEnv": "",
+  // "" = /项目名
+  "route": "",
+  "ignore": [],
+  "cron": []
+}
