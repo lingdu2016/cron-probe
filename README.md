@@ -9,6 +9,7 @@
 <!-- builds:start -->
 | 版本号 | 包含的项目 | 镜像地址 |
 |---|---|---|
+| [20261229-50bdfb8](https://github.com/lingdu2016/cron-probe/releases/tag/20261229-50bdfb8) | slash、filebrowser、anylisten、workjilu、opentodo | `ghcr.io/lingdu2016/cron-probe:sha-50bdfb8` |
 | [20261229-497e10a](https://github.com/lingdu2016/cron-probe/releases/tag/20261229-497e10a) | slash、filebrowser、anylisten、opentodo、workjilu | `ghcr.io/lingdu2016/cron-probe:sha-497e10a` |
 | [20261229-7c9d5da](https://github.com/lingdu2016/cron-probe/releases/tag/20261229-7c9d5da) | slash、filebrowser、anylisten、workjilu | `ghcr.io/lingdu2016/cron-probe:sha-7c9d5da` |
 | [20261229-c44cdb1](https://github.com/lingdu2016/cron-probe/releases/tag/20261229-c44cdb1) | slash、filebrowser、anylisten | `ghcr.io/lingdu2016/cron-probe:sha-c44cdb1` |
