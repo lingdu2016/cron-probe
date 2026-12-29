@@ -12,8 +12,12 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write   # 创建 Release、写 README 构建记录
   packages: write
+
+# 同一分支的构建排队执行,避免同时写 README
+concurrency:
+  group: build-${{ github.ref }}
 
 jobs:
   build:
@@ -62,8 +66,13 @@ jobs:
             type=raw,value=latest
             type=sha
 
+      # 版本号:日期(北京时间)-提交号
+      - id: tag
+        run: echo "name=$(TZ=Asia/Shanghai date +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
       # 构建并推送镜像
       - name: Build and push
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -73,3 +82,120 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # 从打好的镜像里读取项目清单,生成 Release 说明和 README 记录行
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAG: ${{ steps.tag.outputs.name }}
+        run: |
+          set -euo pipefail
+          cid=$(docker create "$IMAGE@$DIGEST")
+          docker cp "$cid:/app/config/projects.json" /tmp/projects.json
+          docker rm "$cid" > /dev/null
+
+          python3 - <<'PY'
+          import json, os, re, subprocess, datetime
+          e = os.environ
+          cfg = json.load(open('/tmp/projects.json', encoding='utf-8'))
+          ver = dict(l.strip().split('=', 1) for l in open('versions.env', encoding='utf-8')
+                     if re.match(r'[A-Z0-9_]+=', l))
+          items = [p for p in cfg['projects'] if p.get('enabled') and not p.get('cronOnly')]
+
+          def short_image(v):
+              if '@sha256:' in v:
+                  return 'sha256:' + v.split('@sha256:')[1][:8] + '…'
+              last = v.rsplit('/', 1)[-1]
+              return last.split(':', 1)[1] if ':' in last else 'latest'
+
+          def version(p):
+              inst = p.get('install') or {}
+              if inst.get('image'):
+                  return short_image(inst['image'])
+              if inst.get('url'):
+                  m = re.search(r'/download/([^/]+)/', inst['url'])
+                  return m.group(1) if m else inst['url'].rsplit('/', 1)[-1]
+              key = p['name'].upper().replace('-', '_')
+              if key + '_VERSION' in ver:
+                  return ver[key + '_VERSION']
+              if key + '_IMAGE' in ver:
+                  return short_image(ver[key + '_IMAGE'])
+              return '-'
+
+          def sleep(p):
+              if p.get('sleep') is False:
+                  return '常驻'
+              n = p.get('idleSeconds') or cfg['limits']['idleSeconds']
+              return f'{n // 60} 分钟' if n % 60 == 0 else f'{n} 秒'
+
+          names = '、'.join(p['name'] for p in items)
+          ref = f"{e['IMAGE']}:sha-{e['GITHUB_SHA'][:7]}"
+          now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
+          subject = subprocess.check_output(['git', 'log', '-1', '--pretty=%s'], text=True).strip()
+          envs = ['PROXY_KEY']
+          for p in items:
+              envs += list(p.get('requireEnv') or {}) + [p['hostEnv']]
+          envs = list(dict.fromkeys(envs))
+          fence = '`' * 3
+          rows = '\n'.join(f"| {p['name']} | {'可选' if p.get('install') else '内置'} | {version(p)} | {sleep(p)} |" for p in items)
+
+          notes = [
+              f"构建时间:{now:%Y-%m-%d %H:%M}(北京时间)  ",
+              f"提交说明:{subject}", '',
+              '| 项目 | 类型 | 版本 | 休眠 |', '|---|---|---|---|', rows, '',
+              '**镜像地址**', fence, ref, fence, '',
+              '**固定摘要地址(内容不会变)**', fence, f"{e['IMAGE']}@{e['DIGEST']}", fence, '',
+              '**部署用 Dockerfile**', fence + 'dockerfile', f'FROM {ref}', f"EXPOSE {cfg['listenDefault']}", fence, '',
+              '**需要的环境变量**', '、'.join(f'`{k}`' for k in envs),
+          ]
+          open('/tmp/notes.md', 'w', encoding='utf-8').write('\n'.join(notes) + '\n')
+          open('/tmp/title', 'w', encoding='utf-8').write(f"{e['TAG']}|{names}")
+          url = f"{e['GITHUB_SERVER_URL']}/{e['GITHUB_REPOSITORY']}/releases/tag/{e['TAG']}"
+          open('/tmp/row', 'w', encoding='utf-8').write(f"| [{e['TAG']}]({url}) | {names} | `{ref}` |")
+          PY
+
+          # 同一版本号重复构建时更新原记录
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" --title "$(cat /tmp/title)" --notes-file /tmp/notes.md
+          else
+            gh release create "$TAG" --title "$(cat /tmp/title)" --notes-file /tmp/notes.md --target "$GITHUB_SHA"
+          fi
+
+      # 在 README 的构建记录表最上面加一行
+      - name: Update README
+        env:
+          TAG: ${{ steps.tag.outputs.name }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          for attempt in 1 2 3; do
+            # 每次都基于最新的远端内容修改
+            git fetch -q origin "$GITHUB_REF_NAME"
+            git reset -q --hard "origin/$GITHUB_REF_NAME"
+
+            python3 - <<'PY'
+          import os
+          start, end = '<!-- builds:start -->', '<!-- builds:end -->'
+          text = open('README.md', encoding='utf-8').read()
+          row = open('/tmp/row', encoding='utf-8').read()
+          if start not in text or end not in text:
+              text = text.rstrip() + f'\n\n## 构建记录\n\n{start}\n{end}\n'
+          head, rest = text.split(start, 1)
+          body, tail = rest.split(end, 1)
+          old = [l for l in body.splitlines()
+                 if l.startswith('| [') and not l.startswith(f"| [{os.environ['TAG']}]")]
+          table = ['| 版本号 | 包含的项目 | 镜像地址 |', '|---|---|---|', row] + old
+          open('README.md', 'w', encoding='utf-8').write(head + start + '\n' + '\n'.join(table) + '\n' + end + tail)
+          PY
+
+            git add README.md
+            if git diff --cached --quiet; then exit 0; fi
+            git commit -q -m "docs: 构建记录 $TAG [skip ci]"
+            if git push -q origin "HEAD:$GITHUB_REF_NAME"; then exit 0; fi
+          done
+          echo 'README 推送失败' >&2
+          exit 1
