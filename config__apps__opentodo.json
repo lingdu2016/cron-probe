@@ -1,0 +1,61 @@
+// OpenTodo 待办清单  https://github.com/OpenTodoApp/OpenTodo
+//
+// 部署前:
+// 1. 在部署平台添加 OPENTODO_HOST(只填域名)和 OPENTODO_SETUP_TOKEN(至少 16 位随机字符)
+// 2. 在 Cloudflare Worker 添加同一个域名
+// 部署后打开域名注册第一个账号,按提示填入 OPENTODO_SETUP_TOKEN 的值。默认不开放他人注册。
+//
+// 注意:休眠后提醒推送和项目自带的定时备份不会执行,需要提醒请把 sleep 改为 false。
+// 升级版本时,url 和 sha256 要一起换。
+{
+  // ========== 一、构建开关 ==========
+
+  // true = 打进镜像(默认);false = 不下载、不打包、不运行
+  "enabled": true,
+
+  // ========== 二、程序来源 ==========
+
+  // url 和 image 只填一个
+  "url": "https://github.com/OpenTodoApp/OpenTodo/releases/download/v1.29.0/opentodo-linux-amd64",
+  "image": "",
+  // 用镜像或压缩包时必填
+  "path": "",
+  // url 下载文件的校验值
+  "sha256": "5d36e84df2d1843e0c56dc6390e7a384b8d381448604df325c2aa427840b2e0f",
+
+  // ========== 三、启动配置 ==========
+
+  // Node 项目的入口文件
+  "node": "",
+  "args": [],
+  "env": {
+    // 只监听本机,端口由启动器分配
+    "OPENTODO_ADDR": "127.0.0.1:${PORT}",
+    // 数据目录
+    "OPENTODO_DATA_DIR": "${DATA}/opentodo",
+    // 访问地址,必须和实际打开的域名一致
+    "OPENTODO_BASE_URL": "https://${OPENTODO_HOST}"
+  },
+  "requireEnv": { "OPENTODO_SETUP_TOKEN": 16 },
+
+  // ========== 四、内存与休眠 ==========
+
+  // 内存预算(MB):本地测试刚启动约 60 MB
+  "memoryMB": 70,
+  // true = 闲置后休眠(默认);false = 常驻
+  "sleep": true,
+  // 闲置多少秒后休眠;0 = 用全局值
+  "idleSeconds": 0,
+
+  // ========== 五、其他 ==========
+
+  // 0 = 自动分配端口
+  "port": 0,
+  // "" = 项目名大写_HOST
+  "hostEnv": "",
+  // "" = /项目名
+  "route": "",
+  // 实时同步的长连接,不让它阻止项目休眠
+  "ignore": ["/api/v1/sync/events", "/api/v1/relay/events"],
+  "cron": []
+}
