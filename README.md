@@ -1,6 +1,22 @@
-# nibrun-cloudflare-launcher
+# PaaS-cloudflare-launcher
 
 把多个自托管服务打包进一个镜像,由启动器按需启动:访问时启动,闲置后停止,内存不够时停掉最久没用的项目。外部访问经 Cloudflare Worker 转发,监听端口 `58091`。
+
+## 构建记录
+
+每次构建成功后自动加一行,最新的在最上面。点版本号看详情。标记之间的内容不要手动修改。
+
+<!-- builds:start -->
+| 版本号 | 包含的项目 | 镜像地址 |
+|---|---|---|
+<!-- builds:end -->
+
+## 运行说明
+
+- 最终镜像是 `alpine`,带 shell 和 `apk`。为 glibc 编译的程序可能无法运行,优先选静态或 musl 版本。
+- 定时任务由启动器内置执行(UTC),不依赖系统 cron。实例停止或休眠期间错过的任务不补跑。
+- 健康检查路径:`/healthz`(直接访问平台地址时返回 200)。
+- 外部访问仍需经过带 `PROXY_KEY` 的 Cloudflare Worker。
 
 ## 内置项目
 
@@ -11,7 +27,7 @@
 | slash | 短链接和书签,方便跳转各项目 | 60 MB |
 | filebrowser | 查看和管理数据文件 | 90 MB |
 
-`rclone` 也是内置的,目前已停用(本平台有持久存储)。内置项目合计 150 MB,总上限 230 MB。
+`rclone` 也是内置的,目前已停用(本平台有持久存储)。内置项目合计 150 MB,总上限 400 MB。slash 设为常驻。
 
 ## 可选项目
 
@@ -21,7 +37,7 @@
 |---|---|---|---|---|
 | anylisten | 音乐播放服务 | `config__apps__anylisten.json` | 120 MB | `ANYLISTEN_HOST`、`ADMIN_PASSWORD` |
 
-加上 anylisten 后合计 270 MB,超过总上限。放不下时启动器会停掉最久没用的项目;如果其他项目都在使用中,会提示稍后再试。
+加上 anylisten 后合计 270 MB。
 
 ## 目录结构
 
@@ -36,7 +52,7 @@
 | `scripts__merge.sh` | 把单独的项目配置合并进主配置 |
 | `scripts__install.sh` | 构建时下载安装单独添加的项目 |
 | `launcher__*` | 启动器源码(Go) |
-| `.github/workflows/deploy.yml` | 构建并推送镜像 |
+| `.github/workflows/deploy.yml` | 构建并推送镜像,记录每次构建 |
 
 ## 环境变量
 
@@ -48,6 +64,7 @@
 | `ANYLISTEN_HOST` | 添加 anylisten 时必填 | AnyListen 的域名 |
 | `ADMIN_PASSWORD` | 是 | 至少 8 位 |
 | `ADMIN_USERNAME` | 否 | 默认 `admin` |
+| `TOTAL_MB` | 否 | 覆盖内存上限 `totalMB`,小内存平台可设小一些 |
 
 域名只填域名本身,不带 `https://`,每个项目的域名不能相同。
 
@@ -86,8 +103,20 @@ Docker Hub 的 `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN` 是可选的 Secrets,用
 - `url` 和 `image` 二选一;用 `image` 或压缩包时必须填 `path`。
 - `memoryMB` 必填。
 - Node 项目用 `node` 填入口文件。
-- 可用字段:`url`、`image`、`path`、`sha256`、`node`、`args`、`memoryMB`、`env`、`requireEnv`、`enabled`、`port`、`hostEnv`、`route`、`routes`、`bin`、`workdir`、`envPrefix`、`originOnlyEnv`、`ignore`、`ignoreRegex`、`wake`、`wakeWithAuth`、`postStart`、`dirs`、`symlinks`、`templates`、`files`、`cron`。
+- 可用字段:`url`、`image`、`path`、`sha256`、`node`、`args`、`memoryMB`、`env`、`requireEnv`、`enabled`、`port`、`hostEnv`、`route`、`routes`、`bin`、`workdir`、`envPrefix`、`originOnlyEnv`、`ignore`、`ignoreRegex`、`wake`、`wakeWithAuth`、`postStart`、`dirs`、`symlinks`、`templates`、`files`、`cron`、`sleep`、`idleSeconds`。
 - `templates` 引用的模板文件需放在仓库里,文件名以 `config__` 开头。
+
+## 休眠设置
+
+内置和可选项目都能用,写在各自的项目配置里。
+
+| 写法 | 效果 |
+|---|---|
+| 都不写 | 按全局 `idleSeconds` 休眠 |
+| `"idleSeconds": 600` | 闲置 10 分钟后休眠 |
+| `"sleep": false` | 常驻,不因闲置或内存被停,崩溃后自动拉起 |
+
+同一组里有一个常驻,整组常驻;闲置时间取最长的。
 
 ## 控制构建哪些项目
 
