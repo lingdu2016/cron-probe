@@ -1,0 +1,6 @@
+# 构建清单:决定哪些可选项目打进镜像。true = 打包,false = 不打包
+# 顺序就是 Release 里的项目顺序。新项目会自动追加在末尾,删掉项目文件后对应行自动删除
+# 内置项目(slash、filebrowser)始终打包,不用写在这里
+anylisten=true
+workjilu=true
+opentodo=true

@@ -5,11 +5,11 @@ FROM ${SLASH_IMAGE} AS slash
 # 仓库里文件名中的 "__" 代表文件夹
 FROM alpine:3.22 AS restore
 WORKDIR /in
-COPY *__* ./
+COPY *__* apps.list ./
 RUN mkdir -p /out && for f in *__*; do \
       dest="/out/$(printf '%s' "$f" | sed 's#__#/#g')"; \
       mkdir -p "$(dirname "$dest")"; cp "$f" "$dest"; \
-    done
+    done && cp apps.list /out/apps.list
 
 FROM golang:1.25-alpine AS launcher
 WORKDIR /src
@@ -39,7 +39,8 @@ RUN apk add --no-cache jq tar xz && \
       | tar -xz -C /usr/local/bin crane
 COPY --from=restore /out/config /tmp/config
 COPY --from=restore /out/scripts /tmp/scripts
-RUN sh /tmp/scripts/merge.sh /tmp/config/projects.json /tmp/config/apps /tmp/merged.json && \
+COPY --from=restore /out/apps.list /tmp/apps.list
+RUN sh /tmp/scripts/merge.sh /tmp/config/projects.json /tmp/config/apps /tmp/merged.json /tmp/apps.list && \
     sh /tmp/scripts/install.sh /tmp/merged.json /apps
 
 # 最终镜像:完整 alpine(带 shell 和 apk)。nodejs 供 any-listen 使用

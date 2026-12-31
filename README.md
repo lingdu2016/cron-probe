@@ -35,7 +35,7 @@
 
 ## 可选项目
 
-只有仓库里存在对应的 `config__apps__<项目名>.json`,构建时才会安装。删掉文件或设 `"enabled": false`,重新构建后就不包含它。
+只有仓库里存在对应的 `config__apps__<项目名>.json`,构建时才会安装。在 `apps.list` 里设为 `false`,重新构建后就不包含它。
 
 | 项目 | 用途 | 配置文件 | 内存预算 | 需要的环境变量 |
 |---|---|---|---|---|
@@ -51,6 +51,7 @@
 |---|---|
 | `Dockerfile` | 镜像构建 |
 | `versions.env` | filebrowser、rclone、Slash 的版本 |
+| `apps.list` | 控制哪些可选项目打进镜像 |
 | `config__projects.json` | 全局限制和内置项目 |
 | `config__apps__*.json` | 单独添加的项目 |
 | `scripts__merge.sh` | 把单独的项目配置合并进主配置 |
@@ -85,7 +86,7 @@ Docker Hub 的 `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN` 是可选的 Secrets,用
 1. 新建 `config__apps__<项目名>.json`,项目名只能用小写字母、数字、`-` 和 `_`。
 2. 在部署平台添加 `<项目名大写>_HOST`(`-` 换成 `_`)。
 3. 在 Cloudflare Worker 添加同一个域名。
-4. 提交并重新部署。
+4. 提交,工作流会登记到 `apps.list` 并构建,再到平台部署。
 
 示例(版本和地址请换成实际值):
 
@@ -124,8 +125,19 @@ Docker Hub 的 `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN` 是可选的 Secrets,用
 
 ## 控制构建哪些项目
 
-- 可选项目:在它的 `config__apps__*.json` 里设 `"enabled": false`,就不会下载和打包。
-- 内置项目:`"enabled": false` 只是不运行,程序仍会打进镜像;要彻底去掉,需要同时修改 `Dockerfile`。
+可选项目由根目录的 `apps.list` 控制,改完提交会自动构建:
+
+```
+anylisten=true
+opentodo=false
+```
+
+- 只认 `true` 和 `false`。清单顺序就是 Release 里的项目顺序。
+- 新增 `config__apps__*.json` 时自动追加一行,默认值取文件里的 `enabled`;之后只看清单。
+- 删掉项目文件,对应行自动删除。
+- 不打包的项目不需要域名变量,持久盘里的数据保留。
+- 打包的项目,部署前必须配好它的域名和密钥变量,否则启动器无法启动。
+- 内置项目始终打进镜像;要去掉需要修改 `Dockerfile`。
 
 ## 升级
 
