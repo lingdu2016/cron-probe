@@ -7,6 +7,7 @@ on:
     paths:
       - 'Dockerfile'
       - 'versions.env'
+      - 'apps.list'
       - '*__*'
       - '.github/workflows/deploy.yml'
   workflow_dispatch:
@@ -27,8 +28,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0   # 项目排序要读完整提交记录
 
       - uses: docker/setup-buildx-action@v4
 
@@ -45,6 +44,50 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # 同步 apps.list:新项目文件追加一行(默认值取文件里的 enabled),删掉的项目移除
+      - name: Sync apps.list
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, json, os, re
+          path = 'apps.list'
+          files = {os.path.basename(f)[len('config__apps__'):-len('.json')]: f
+                   for f in sorted(glob.glob('config__apps__*.json'))}
+          if os.path.exists(path):
+              lines = open(path, encoding='utf-8').read().splitlines()
+          else:
+              lines = ['# 构建清单:true = 打进镜像,false = 不打包']
+          keep, listed = [], set()
+          for line in lines:
+              m = re.match(r'\s*([a-z0-9_-]+)\s*=', line)
+              if m and m.group(1) not in files:
+                  print('移除', m.group(1))
+                  continue
+              if m:
+                  listed.add(m.group(1))
+              keep.append(line)
+          for name, f in files.items():
+              if name in listed:
+                  continue
+              text = ''.join(l for l in open(f, encoding='utf-8') if not re.match(r'\s*//', l))
+              try:
+                  on = json.loads(text).get('enabled', True) is not False
+              except ValueError:
+                  on = True  # JSON 有误时,后面的构建会报具体错误
+              keep.append(f"{name}={'true' if on else 'false'}")
+              print('登记', keep[-1])
+          if keep != lines or not os.path.exists(path):
+              open(path, 'w', encoding='utf-8').write('\n'.join(keep) + '\n')
+          PY
+
+          git add apps.list
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -q -m 'chore: 同步 apps.list [skip ci]'
+            git push -q origin "HEAD:$GITHUB_REF_NAME" || echo '::warning::apps.list 没有推送成功,下次构建会再同步'
+          fi
 
       # 读取 versions.env
       - id: versions
@@ -106,15 +149,6 @@ jobs:
                      if re.match(r'[A-Z0-9_]+=', l))
           items = [p for p in cfg['projects'] if p.get('enabled') and not p.get('cronOnly')]
 
-          # 内置项目按配置里的顺序;可选项目按配置文件第一次提交的时间,新加的排最后
-          def added(p):
-              if not p.get('install'):
-                  return 0
-              out = subprocess.check_output(['git', 'log', '--diff-filter=A', '--no-renames', '--format=%ct', '--',
-                                             f"config__apps__{p['name']}.json"], text=True).split()
-              return int(out[-1]) if out else float('inf')
-
-          items.sort(key=added)
 
           def short_image(v):
               if '@sha256:' in v:
@@ -145,7 +179,7 @@ jobs:
           names = '、'.join(p['name'] for p in items)
           ref = f"{e['IMAGE']}:sha-{e['GITHUB_SHA'][:7]}"
           now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
-          subject = subprocess.check_output(['git', 'log', '-1', '--pretty=%s'], text=True).strip()
+          subject = subprocess.check_output(['git', 'log', '-1', '--pretty=%s', e['GITHUB_SHA']], text=True).strip()
           # 环境变量说明:公共变量在前,其余按项目排在一起;只写填法,不写任何真实值
           need, users = {}, {}  # 变量名 -> 最小长度 / 用到它的项目
           for p in items:
